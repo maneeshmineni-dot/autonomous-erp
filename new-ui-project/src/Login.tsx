@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { GoogleLogin } from '@react-oauth/google';
 import { useAuth } from './AuthContext';
 import { ShieldCheck, Zap } from 'lucide-react';
 import { createApiClient } from './api';
@@ -6,6 +7,8 @@ import { createApiClient } from './api';
 function Login() {
   const { login } = useAuth();
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
 
   return (
     <div className="flex-1 flex flex-col items-center justify-center p-6 animate-in fade-in duration-1000 relative z-10 w-full h-full">
@@ -32,29 +35,50 @@ function Login() {
         <div className="text-center z-10 w-full space-y-2">
           <h2 className="text-2xl font-semibold text-white">Access Gateway</h2>
           <p className="text-sm text-gray-400 flex items-center justify-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-emerald-400" /> Secure SOC-2 Authentication
+            <ShieldCheck className="w-4 h-4 text-emerald-400" /> Secure Google OAuth Authentication
           </p>
         </div>
 
-        {/* Simple Login Button */}
-        <button
-          onClick={async () => {
-            try {
-              setError(null);
-              const response = await createApiClient().post('/auth/login', {
-                credential: 'dev-bypass',
-              });
-              login(response.data.token, response.data.name);
-            } catch (err: any) {
-              setError('Login failed. Ensure backend is running.');
-            }
-          }}
-          className="z-10 group relative rounded-full overflow-hidden px-8 py-3 transition-all hover:scale-105 duration-300 shadow-[0_0_20px_rgba(139,92,246,0.3)] bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white font-semibold flex items-center gap-2 cursor-pointer"
-        >
-          Enter Dashboard <Zap className="w-4 h-4" />
-        </button>
+        {/* Real Google Sign-In Button */}
+        <div className="z-10 flex flex-col items-center gap-3">
+          {!googleClientId ? (
+            <p className="text-sm text-amber-300 text-center" role="alert">
+              VITE_GOOGLE_CLIENT_ID is not configured.
+            </p>
+          ) : loading ? (
+            <p className="text-sm text-gray-300">Signing you in...</p>
+          ) : (
+            <GoogleLogin
+              theme="filled_black"
+              shape="pill"
+              size="large"
+              onSuccess={async (credentialResponse) => {
+                if (!credentialResponse.credential) {
+                  setError('Google did not return a credential.');
+                  return;
+                }
+                try {
+                  setError(null);
+                  setLoading(true);
+                  const response = await createApiClient().post('/auth/login', {
+                    credential: credentialResponse.credential,
+                  });
+                  login(response.data.token, response.data.name);
+                } catch (err: any) {
+                  const detail = err?.response?.data?.detail;
+                  setError(detail || 'Login failed. Ensure backend is running.');
+                } finally {
+                  setLoading(false);
+                }
+              }}
+              onError={() => {
+                setError('Google Sign-In failed. Check Authorized JavaScript origins.');
+              }}
+            />
+          )}
+        </div>
 
-        {error && <p className="z-10 text-sm text-red-300" role="alert">{error}</p>}
+        {error && <p className="z-10 text-sm text-red-300 text-center" role="alert">{error}</p>}
       </div>
       
       <div className="mt-12 text-xs text-gray-600 font-mono text-center">
