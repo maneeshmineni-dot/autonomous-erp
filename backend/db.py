@@ -1,8 +1,9 @@
 import json
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from paths import DATA_DIR, ensure_data_directories
 
@@ -10,11 +11,15 @@ DB_PATH = DATA_DIR / "erp.db"
 DEFAULT_LEDGER_BALANCE = 10000.0
 
 
-def _connect() -> sqlite3.Connection:
+@contextmanager
+def _connect() -> Iterator[sqlite3.Connection]:
     ensure_data_directories()
     conn = sqlite3.connect(str(DB_PATH))
     conn.row_factory = sqlite3.Row
-    return conn
+    try:
+        yield conn
+    finally:
+        conn.close()
 
 
 def init_db() -> None:
