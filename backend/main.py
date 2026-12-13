@@ -376,6 +376,7 @@ async def get_erp_ledger(current_user: dict = Depends(get_current_user)):
 async def health():
     return {
         "status": "ok",
+        "database": db.get_db_backend(),
         "erp_ready": erp_app is not None,
         "vector_store_ready": vector_store is not None,
         "gemini_configured": bool(os.getenv("GEMINI_API_KEY")),
