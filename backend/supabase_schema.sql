@@ -43,3 +43,10 @@ CREATE INDEX IF NOT EXISTS idx_erp_runs_created_at ON public.erp_runs (created_a
 ALTER TABLE public.ledger_state ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.pending_pos ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.erp_runs ENABLE ROW LEVEL SECURITY;
+
+-- Grant explicit privileges to service_role (required on newer Supabase projects)
+GRANT USAGE ON SCHEMA public TO service_role;
+GRANT ALL PRIVILEGES ON TABLE public.ledger_state TO service_role;
+GRANT ALL PRIVILEGES ON TABLE public.pending_pos TO service_role;
+GRANT ALL PRIVILEGES ON TABLE public.erp_runs TO service_role;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO service_role;
