@@ -374,13 +374,20 @@ async def get_erp_ledger(current_user: dict = Depends(get_current_user)):
 
 @app.get("/health")
 async def health():
+    db_error = None
+    ledger_balance = None
+    try:
+        ledger_balance = db.get_ledger_balance()
+    except Exception as e:
+        db_error = str(e)
     return {
-        "status": "ok",
+        "status": "ok" if db_error is None else "degraded",
         "database": db.get_db_backend(),
+        "database_error": db_error,
         "erp_ready": erp_app is not None,
         "vector_store_ready": vector_store is not None,
         "gemini_configured": bool(os.getenv("GEMINI_API_KEY")),
-        "ledger_balance": db.get_ledger_balance(),
+        "ledger_balance": ledger_balance,
     }
 
 @app.get("/")
