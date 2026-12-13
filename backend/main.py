@@ -9,8 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from dotenv import load_dotenv
 from langchain_community.vectorstores import FAISS
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
 from langchain_classic.chains import create_retrieval_chain
 from langchain_classic.chains.combine_documents import create_stuff_documents_chain
 from langchain_core.prompts import ChatPromptTemplate
@@ -27,6 +26,9 @@ import pandas as pd
 import shutil
 from ingest import ingest_excel, load_supplier_data
 from paths import FAISS_INDEX_DIR, UPLOAD_DIR, ensure_data_directories
+import db
+
+EMBEDDING_MODEL = os.getenv("GEMINI_EMBEDDING_MODEL", "models/gemini-embedding-001")
 
 app = FastAPI(title="Supplier RAG API with Auth")
 
@@ -53,7 +55,7 @@ app.add_middleware(
 vector_store = None
 rag_chain = None
 erp_app = None
-pending_pos = {}
+memory_checkpointer = MemorySaver()
 
 JWT_SECRET = os.getenv("JWT_SECRET")
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID")
@@ -106,31 +108,40 @@ def get_current_user(authorization: str = Header(...)):
 
 @app.on_event("startup")
 async def startup_event():
-    global vector_store, rag_chain, erp_app
+    global vector_store, erp_app
     ensure_data_directories()
+    db.init_db()
     index_name = FAISS_INDEX_DIR
-    
-    if not os.path.exists(index_name):
-        print(f"Warning: FAISS index '{index_name}' not found. Run ingest.py first.")
-    
-    if not os.getenv("GEMINI_API_KEY"):
-        print("Warning: GEMINI_API_KEY not set. API calls will fail.")
 
+    if not os.getenv("GEMINI_API_KEY"):
+        print("Warning: GEMINI_API_KEY not set. AI calls will fail until configured.")
+
+    # Always initialize the ERP LangGraph independently of FAISS
     try:
-        from langchain_google_genai import GoogleGenerativeAIEmbeddings
-        embeddings = GoogleGenerativeAIEmbeddings(model="models/embedding-001")
-        vector_store = FAISS.load_local(str(index_name), embeddings, allow_dangerous_deserialization=True)
-        print("Vector store initialized successfully.")
-        
-        memory = MemorySaver()
-        erp_app = build_graph().compile(checkpointer=memory, interrupt_before=["human_approval_node"])
+        erp_app = build_graph().compile(checkpointer=memory_checkpointer, interrupt_before=["human_approval_node"])
         print("ERP LangGraph initialized successfully.")
     except Exception as e:
-        print(f"Error initializing services: {e}")
+        print(f"Error initializing ERP LangGraph: {e}")
+
+    # Load FAISS index if present and GEMINI_API_KEY is available
+    if os.path.exists(index_name) and os.path.exists(index_name / "index.faiss"):
+        try:
+            embeddings = GoogleGenerativeAIEmbeddings(model=EMBEDDING_MODEL)
+            vector_store = FAISS.load_local(str(index_name), embeddings, allow_dangerous_deserialization=True)
+            print("Vector store initialized successfully.")
+        except Exception as e:
+            vector_store = None
+            print(f"Warning: Could not load FAISS index (upload an Excel file to rebuild): {e}")
+    else:
+        print(f"Info: FAISS index '{index_name}' not found yet. Upload an Excel file via /upload-excel.")
 
 @app.post("/auth/login", response_model=LoginResponse)
 async def login(request: LoginRequest):
     if request.credential == "dev-bypass":
+        if os.getenv("ALLOW_DEV_BYPASS", "false").lower() != "true":
+            raise HTTPException(status_code=403, detail="Dev bypass login is disabled in production.")
+        if not JWT_SECRET:
+            raise HTTPException(status_code=500, detail="Server authentication is not configured.")
         expiration = datetime.datetime.utcnow() + datetime.timedelta(hours=24)
         payload = {
             "sub": "dev@example.com",
@@ -246,6 +257,7 @@ async def run_erp(request: ERPRunRequest, current_user: dict = Depends(get_curre
     if not erp_app:
         raise HTTPException(status_code=500, detail="ERP Graph not initialized.")
         
+    current_balance = db.get_ledger_balance()
     initial_state = {
         "item_name": request.item_name,
         "current_stock": request.current_stock,
@@ -254,7 +266,7 @@ async def run_erp(request: ERPRunRequest, current_user: dict = Depends(get_curre
         "draft_po": None,
         "po_approved": True,
         "recommended_price": 0.0,
-        "ledger_balance": 10000.0,
+        "ledger_balance": current_balance,
         "messages": [],
         "api_provider": request.api_provider,
         "model_name": request.model_name,
@@ -269,10 +281,7 @@ async def run_erp(request: ERPRunRequest, current_user: dict = Depends(get_curre
         current_state = erp_app.get_state(config)
         if current_state.next:
             draft_po = current_state.values.get("draft_po")
-            pending_pos[request.thread_id] = {
-                "item_name": request.item_name,
-                "draft_po": draft_po
-            }
+            db.upsert_pending_po(request.thread_id, request.item_name, draft_po)
             return {
                 "status": "paused",
                 "next_node": current_state.next[0],
@@ -280,9 +289,25 @@ async def run_erp(request: ERPRunRequest, current_user: dict = Depends(get_curre
                 "messages": current_state.values.get("messages")
             }
         else:
+            final_values = current_state.values
+            new_balance = float(final_values.get("ledger_balance", current_balance))
+            db.set_ledger_balance(new_balance)
+            draft_po = final_values.get("draft_po")
+            total_cost = float(draft_po.get("total_cost", 0.0)) if (draft_po and final_values.get("po_approved", True)) else 0.0
+            db.record_erp_run(
+                thread_id=request.thread_id,
+                item_name=request.item_name,
+                status="completed",
+                po_approved=bool(final_values.get("po_approved", True)),
+                total_cost=total_cost,
+                recommended_price=float(final_values.get("recommended_price", 0.0)),
+                ledger_balance_after=new_balance,
+                draft_po=draft_po,
+                messages=final_values.get("messages", []),
+            )
             return {
                 "status": "completed",
-                "final_state": current_state.values
+                "final_state": final_values
             }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -297,34 +322,65 @@ async def approve_erp(request: ERPApproveRequest, current_user: dict = Depends(g
     try:
         current_state = erp_app.get_state(config)
         if not current_state.next:
+            db.delete_pending_po(request.thread_id)
             raise HTTPException(status_code=400, detail="Graph is not currently paused.")
             
         erp_app.update_state(config, {"po_approved": request.approved})
-        
-        if request.thread_id in pending_pos:
-            del pending_pos[request.thread_id]
+        db.delete_pending_po(request.thread_id)
         
         for _ in erp_app.stream(None, config):
             pass
             
         final_state = erp_app.get_state(config)
+        final_values = final_state.values
+        new_balance = float(final_values.get("ledger_balance", db.get_ledger_balance()))
+        db.set_ledger_balance(new_balance)
+        draft_po = final_values.get("draft_po")
+        total_cost = float(draft_po.get("total_cost", 0.0)) if (draft_po and request.approved) else 0.0
+        db.record_erp_run(
+            thread_id=request.thread_id,
+            item_name=final_values.get("item_name", "Unknown Item"),
+            status="approved" if request.approved else "rejected",
+            po_approved=request.approved,
+            total_cost=total_cost,
+            recommended_price=float(final_values.get("recommended_price", 0.0)),
+            ledger_balance_after=new_balance,
+            draft_po=draft_po,
+            messages=final_values.get("messages", []),
+        )
         return {
             "status": "completed",
-            "final_state": final_state.values
+            "final_state": final_values
         }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 @app.get("/erp/pending")
 async def get_pending_erp(current_user: dict = Depends(get_current_user)):
-    result = []
-    for thread_id, data in pending_pos.items():
-        result.append({
-            "thread_id": thread_id,
-            "item_name": data["item_name"],
-            "draft_po": data["draft_po"]
-        })
-    return {"pending_pos": result}
+    return {"pending_pos": db.list_pending_pos()}
+
+@app.get("/erp/history")
+async def get_erp_history(current_user: dict = Depends(get_current_user)):
+    return {"runs": db.list_erp_runs()}
+
+@app.get("/erp/ledger")
+async def get_erp_ledger(current_user: dict = Depends(get_current_user)):
+    return {
+        "balance": db.get_ledger_balance(),
+        "runs": db.list_erp_runs(limit=25),
+    }
+
+@app.get("/health")
+async def health():
+    return {
+        "status": "ok",
+        "erp_ready": erp_app is not None,
+        "vector_store_ready": vector_store is not None,
+        "gemini_configured": bool(os.getenv("GEMINI_API_KEY")),
+        "ledger_balance": db.get_ledger_balance(),
+    }
 
 @app.get("/")
 async def root():

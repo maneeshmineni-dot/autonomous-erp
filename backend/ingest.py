@@ -33,11 +33,7 @@ def load_supplier_data(file_path: str | Path) -> pd.DataFrame:
 
 def ingest_excel(file_path: str | Path, index_name: str | Path = FAISS_INDEX_DIR):
     print(f"Loading data from {file_path}...")
-    try:
-        df = load_supplier_data(file_path)
-    except Exception as e:
-        print(f"Error reading excel file: {e}")
-        return
+    df = load_supplier_data(file_path)
 
     documents = []
     for _, row in df.iterrows():
@@ -56,8 +52,9 @@ def ingest_excel(file_path: str | Path, index_name: str | Path = FAISS_INDEX_DIR
     
     print(f"Created {len(documents)} documents. Generating embeddings...")
     
-    # Initialize Google Embeddings
-    embeddings = GoogleGenerativeAIEmbeddings(model="models/embedding-001")
+    # Initialize Google Embeddings (current stable model)
+    embedding_model = os.getenv("GEMINI_EMBEDDING_MODEL", "models/gemini-embedding-001")
+    embeddings = GoogleGenerativeAIEmbeddings(model=embedding_model)
 
     # Create FAISS vector store
     vector_store = FAISS.from_documents(documents, embeddings)

@@ -1,13 +1,15 @@
 import os
+import re
 import json
 from typing import TypedDict, Optional
 from langgraph.graph import StateGraph, END
-from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
 from langchain_openai import ChatOpenAI
 from langchain_anthropic import ChatAnthropic
-from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_community.vectorstores import FAISS
 from paths import FAISS_INDEX_DIR
+
+EMBEDDING_MODEL = os.getenv("GEMINI_EMBEDDING_MODEL", "models/gemini-embedding-001")
 
 def get_llm(provider: Optional[str], model_name: Optional[str], custom_key: Optional[str] = None):
     provider = (provider or "gemini").lower().strip()
@@ -76,7 +78,10 @@ def procurement_node(state: ERPState):
         messages.append("FAISS index not found. Cannot select supplier.")
         return {"draft_po": None, "po_approved": False, "messages": messages}
 
-    embeddings = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
+    embeddings = GoogleGenerativeAIEmbeddings(
+        model=EMBEDDING_MODEL,
+        google_api_key=state.get("custom_api_key") or os.getenv("GEMINI_API_KEY"),
+    )
     vector_store = FAISS.load_local(str(index_name), embeddings, allow_dangerous_deserialization=True)
     retriever = vector_store.as_retriever(search_kwargs={"k": 2})
     
@@ -111,9 +116,15 @@ def procurement_node(state: ERPState):
         content = str(content)
     content = content.strip()
     if content.startswith("```json"):
-        content = content[7:-3]
+        content = content[7:]
     elif content.startswith("```"):
-        content = content[3:-3]
+        content = content[3:]
+    if content.endswith("```"):
+        content = content[:-3]
+    content = content.strip()
+    json_match = re.search(r"\{.*\}", content, re.DOTALL)
+    if json_match:
+        content = json_match.group(0)
     draft_po = json.loads(content)
     # Keep a stable display contract for clients while preserving the
     # supplier_id/reasoning fields used by the agent and audit log.
