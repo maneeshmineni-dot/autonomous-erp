@@ -11,7 +11,7 @@ from paths import FAISS_INDEX_DIR
 
 def get_llm(provider: Optional[str], model_name: Optional[str], custom_key: Optional[str] = None):
     provider = (provider or "gemini").lower().strip()
-    model = (model_name or "gemini-3.5-flash").split(" ")[0].strip()
+    model = (model_name or "gemini-3.8-flash").split(" ")[0].strip()
     
     if provider == "openai":
         api_key = custom_key or os.getenv("OPENAI_API_KEY")

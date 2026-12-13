@@ -16,7 +16,7 @@ const AI_PROVIDERS = [
 ];
 
 const MODEL_OPTIONS: Record<AIProvider, string[]> = {
-  gemini: ['gemini-3.5-flash (Standard / Recommended)', 'gemini-3.5-pro (Advanced)', 'gemini-3.0-pro (Legacy)'],
+  gemini: ['gemini-3.8-flash (Standard / Recommended)', 'gemini-3.7-flash', 'gemini-3.6-flash'],
   openai: ['gpt-4o (Recommended)', 'gpt-4o-mini (Fast)', 'gpt-4-turbo (Legacy)'],
   anthropic: ['claude-sonnet-4 (Recommended)', 'claude-opus-4 (Advanced)', 'claude-3.5-haiku (Fast)'],
 };
